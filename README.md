@@ -53,10 +53,10 @@ Set **one** of the following. They are tried in this priority order — if sever
 
 | Priority | Environment variable | Provider | Model variable | Default model |
 |---|---|---|---|---|
-| 1 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude (subscription billing) | — | `claude-haiku-4-5-20251001` |
-| 2 | `ANTHROPIC_API_KEY` | Claude (pay-per-token) | — | `claude-haiku-4-5-20251001` |
-| 3 | `OPENAI_API_KEY` | OpenAI | `OPENAI_MODEL` | `gpt-4o-mini` |
-| 4 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Google Gemini | `GEMINI_MODEL` | `gemini-2.0-flash` |
+| 1 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude (subscription billing) | — | `claude-haiku-5-5` |
+| 2 | `ANTHROPIC_API_KEY` | Claude (pay-per-token) | — | `claude-haiku-5-5` |
+| 3 | `OPENAI_API_KEY` | OpenAI | `OPENAI_MODEL` | `gpt-6-luna` |
+| 4 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Google Gemini | `GEMINI_MODEL` | `gemini-3.1-flash-lite` |
 
 ```bash
 # Claude subscription (no per-token cost)
@@ -67,11 +67,11 @@ export ANTHROPIC_API_KEY=sk-ant-api03-...
 
 # OpenAI — https://platform.openai.com/api-keys
 export OPENAI_API_KEY=sk-...
-export OPENAI_MODEL=gpt-4o-mini          # optional
+export OPENAI_MODEL=gpt-6-luna          # optional
 
 # Gemini — https://aistudio.google.com/apikey
 export GEMINI_API_KEY=...
-export GEMINI_MODEL=gemini-2.0-flash     # optional
+export GEMINI_MODEL=gemini-3.1-flash-lite     # optional
 ```
 
 Add the line to `~/.zshrc` or `~/.bashrc` to persist it. The script prints which provider it selected on every run.
@@ -323,9 +323,9 @@ Environment variables cover the OpenAI and Gemini models. Everything else lives 
 
 ```javascript
 const CONFIG = {
-  model: 'claude-haiku-4-5-20251001',  // Claude model
-  openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+  model: 'claude-haiku-5-5',  // Claude model
+  openaiModel: process.env.OPENAI_MODEL || 'gpt-6-luna',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
   maxTokens: 500,                      // Raise for longer messages
   defaultTargets: ['uat', 'main'],     // Default PR targets
 };

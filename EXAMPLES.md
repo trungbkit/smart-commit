@@ -9,21 +9,21 @@ git checkout -b feature/add-login
 # 2. Make changes
 vim src/auth.js src/components/Login.tsx
 
-# 3. Run smart commit (auto commit + push + create PR)
+# 3. Run smart commit (stage + commit + push + create PRs to uat and main)
 git smartc
 
 # What happens:
+# - Fetches origin so it knows what is already pushed
 # - Stages all changes
-# - Claude analyzes your code changes
-# - Generates commit message: "feat(auth): add login form component"
-# - Creates commit with that message
-# - Pushes to origin/feature/add-login
-# - Analyzes all changes between feature/add-login and uat
-# - Generates PR title: "feat(auth): add login form and validation"
-# - Creates PR to uat with that title
-# - Analyzes all changes between feature/add-login and main
-# - Generates PR title: "feat(auth): add login form and validation"
-# - Creates PR to main with that title
+# - The selected AI provider analyzes your code changes
+# - Generates a commit message: "feat(auth): add login form component"
+#   (plus a short body describing what changed, sized to the change)
+# - Shows the plan and waits for confirmation
+# - Creates the commit and pushes to origin/feature/add-login
+# - For each target (uat, main), analyzes the diff origin/<target>...feature/add-login
+#   and generates a PR title and a PR description
+#   (fills in the repo's pull_request_template.md if one exists)
+# - Creates a PR to uat and a PR to main
 ```
 
 ## Scenario 2: Bug Fix with Quick Commit
@@ -38,8 +38,42 @@ git smartc --push-only     # aliases: --no-pr, -po, -p
 
 # What happens:
 # - Same as above but without PR creation
-# - No remote fetch and no PR-title generation — just commit & push
+# - No target branches are analyzed and no PR titles/descriptions are generated — just commit & push
 # - Use when you just want to push and handle PRs manually
+```
+
+## Scenario 2.1: Commit Message vs PR Title (Branch Diff Analysis)
+
+```bash
+# 1. Create feature branch from develop
+git checkout -b feature/auth-enhancement develop
+
+# 2. Make several changes, committing each one locally
+vim src/auth.js          # Add 2FA validation
+git smartc --no-pr
+
+# ... more work ...
+vim src/models/User.ts   # Update User model
+git smartc --no-pr
+
+# ... more work ...
+vim src/middleware/auth.ts  # Update middleware
+
+# 3. Commit the last change and create PRs to both develop and main
+git smartc develop,main
+
+# The PLAN shows:
+# ├─ Commit message (current changes only): "fix(auth): update middleware logic"
+# ├─ PR to develop: "feat(auth): add 2FA validation and update middleware"
+#    (analyzes ALL commits: 2FA + model update + middleware fix)
+# └─ PR to main: "feat(auth): comprehensive authentication enhancement"
+#    (analyzes ALL commits across the larger branch diff to main)
+# Each PR also gets its own generated description (Summary, Changes, How to test).
+
+# Why different?
+# - Commit message = just what's being committed NOW
+# - PR title/description = summary of ALL changes between the branches
+# - This gives reviewers better context for each target branch
 ```
 
 ## Scenario 2.2: Skipping Steps — Push Only, PR Only
@@ -80,43 +114,6 @@ git smartc uat -np
 git smartc uat --dry-run
 ```
 
-## Scenario 2.1: Commit Message vs PR Title (Branch Diff Analysis)
-
-```bash
-# 1. Create feature branch from develop
-git checkout -b feature/auth-enhancement develop
-
-# 2. Make multiple changes across commits
-vim src/auth.js          # Add 2FA validation
-git add .
-git smartc
-
-# ... more work ...
-vim src/models/User.ts   # Update User model
-git add .
-git smartc
-
-# ... more work ...
-vim src/middleware/auth.ts  # Update middleware
-git add .
-git smartc
-
-# 3. Now create PRs to both develop and main
-git smartc develop,main
-
-# PREVIEW shows:
-# ├─ Commit message (current staged changes): "fix(auth): update middleware logic"
-# ├─ PR to develop: "feat(auth): add 2FA validation and update middleware"
-#    (analyzes ALL commits: 2FA + model update + middleware fix)
-# └─ PR to main: "feat(auth): comprehensive authentication enhancement"
-#    (analyzes ALL commits across larger branch diff to main)
-
-# Why different?
-# - Commit message = just what's being committed NOW
-# - PR titles = summary of ALL changes between branches
-# - This gives reviewers better context for each target branch
-```
-
 ## Scenario 2.5: Manual Stage Mode (Selective Commit)
 
 ```bash
@@ -127,7 +124,7 @@ git add src/auth.js src/components/Login.tsx
 # (don't add tests yet)
 
 # 2. Create commit from only staged files
-git smartc --no-stage
+git smartc --no-stage      # alias: -ns
 
 # What happens:
 # - Takes ONLY staged changes for diff analysis
@@ -151,29 +148,35 @@ This is powerful when you want to:
 ```bash
 # Change 1: Add password validation
 vim src/validation.js
-git smartc
+git smartc --no-pr
 
 # Change 2: Add password strength indicator
 vim src/components/PasswordStrength.tsx
-git smartc
+git smartc --no-pr
 
-# Change 3: Update tests
+# Change 3: Update tests, then open the PRs
 vim tests/validation.test.js
 git smartc
 
-# Result: 3 separate commits with meaningful messages
+# Result: 3 separate commits with meaningful messages, and PRs
+# whose titles and descriptions summarize all three
 ```
 
-## Scenario 4: Merge to Custom Branches
+## Scenario 4: Custom Target Branches
 
 ```bash
-# Instead of uat/main, merge to dev/staging/prod
+# Instead of uat/main, open PRs to dev/staging/prod
 git smartc dev,staging,prod
 
 # What happens:
 # - Commit and push (as usual)
-# - Create PR to dev, staging, and prod
-# - Asks if you want to merge to all three
+# - Create a PR to dev, staging, and prod (each with its own title and description)
+# - Print merge instructions for each target that ended up with an open PR
+
+# Merge locally into the non-protected targets as well
+git smartc dev,staging,prod --merge-local
+# - dev and prod are merged locally and pushed
+# - staging is protected (main, master, uat, staging) — merge it via the GitHub UI
 ```
 
 ## Scenario 5: Refactoring Large Codebase
@@ -187,11 +190,13 @@ git checkout -b refactor/db-layer
 git smartc
 
 # What happens:
-# - Claude analyzes the large diff
+# - The AI model analyzes the large diff
 # - Identifies that it's a DB layer refactor
 # - Generates: "refactor(db): extract database layer into separate module"
-# - Creates meaningful commit despite size
-# - Note: Very large diffs (>5000 lines) will be truncated for token limits
+#   with one bullet per distinct part of the change in the body
+# - Creates a meaningful commit despite the size
+# - Note: very large diffs are truncated (5000 lines for the commit message,
+#   8000 lines for PR titles/descriptions)
 ```
 
 ## Scenario 6: Dependency Updates
@@ -245,17 +250,17 @@ git smartc
 # Part 1: Core feature
 git checkout -b feature/payment-gateway
 # ... implement Stripe integration ...
-git smartc
+git smartc --no-pr
 
 # Part 2: Webhook handler
 # ... add webhook handler ...
-git smartc
+git smartc --no-pr
 
 # Part 3: Tests
 # ... add comprehensive tests ...
-git smartc
+git smartc --no-pr
 
-# Part 4: Documentation
+# Part 4: Documentation, then open the PRs
 # ... update docs ...
 git smartc
 
@@ -264,6 +269,7 @@ git smartc
 # 2. "feat(payment): add webhook handler"
 # 3. "test(payment): add integration tests"
 # 4. "docs(payment): add Stripe setup guide"
+# and PRs titled e.g. "feat(payment): add Stripe payment gateway"
 ```
 
 ## Common Workflows Comparison
@@ -291,21 +297,15 @@ git push
 # - Fill in title and description
 # - Click create
 
-# Step 6: Merge (2+ min)
-# - Navigate to uat branch
-# - Manually merge or do same PR process again
-
-# Step 7: Merge to main (2+ min)
-# - Repeat for main branch
+# Step 6: Repeat the PR for each target branch (2+ min each)
 ```
 
 ### With git-smart-commit (30 seconds)
 
 ```bash
 git smartc
-# Answer 2 prompts:
-# - Review preview (5 sec)
-# - Confirm merge to branches (5 sec)
+# - Review the plan: commit message, PR titles and descriptions (10 sec)
+# - Confirm once (or pass -y to skip the prompt)
 # - System does the rest (20 sec)
 ```
 
@@ -314,38 +314,35 @@ git smartc
 ```bash
 # Workflow for precise control
 git add src/core-feature.js
-git smartc --no-stage          # Commit 1: Core logic
+git smartc --no-stage --no-pr  # Commit 1: Core logic
 # Result: "feat(core): implement search algorithm"
 
 git add tests/core.test.js
-git smartc --no-stage          # Commit 2: Tests
+git smartc --no-stage --no-pr  # Commit 2: Tests
 # Result: "test(core): add search algorithm tests"
 
 git add docs/SEARCH.md
-git smartc --no-stage          # Commit 3: Documentation
+git smartc --no-stage          # Commit 3: Documentation + PRs
 # Result: "docs(core): add search documentation"
 
 # Total time: 1.5 minutes for 3 well-organized commits
 # Quality: Each commit is focused and meaningful
 ```
 
-## Model Selection: Why Haiku 4.5?
+## Model Selection
 
-The tool uses **Claude Haiku 4.5** because:
+The tool uses a small, fast model from whichever provider you configure.
+Commit messages and PR titles are a summarization/classification task, so
+speed and cost matter more than deep reasoning.
 
-- 📊 **Perfect for this task**: Commit message generation is classification/extraction, not complex reasoning
-- ⚡ **3x faster** than Sonnet at generating responses
-- 💰 **3.75x cheaper** than Sonnet per token
-- ✅ **98% quality** of Sonnet for well-defined tasks like commit messages
-- 🎯 **Optimized** for fast, deterministic outputs
+| Provider | Default model | Override |
+|----------|---------------|----------|
+| Claude (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`) | `claude-haiku-5-5` | Edit `CONFIG.model` in the script |
+| OpenAI (`OPENAI_API_KEY`) | `gpt-6-luna` | `OPENAI_MODEL` |
+| Google Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`) | `gemini-3.1-flash-lite` | `GEMINI_MODEL` |
 
-### Cost Comparison (per 100 commits)
-
-| Model | Input | Output | Total |
-|-------|-------|--------|-------|
-| Haiku 4.5 | $0.0005 | $0.003 | **$0.004** |
-| Sonnet 4.6 | $0.0015 | $0.009 | $0.0105 |
-| Savings | - | - | **60% cheaper** |
+If several credentials are set, the first one in the table wins. The script
+prints which provider and model it selected on every run.
 
 ## Tips for Best Results
 
@@ -358,7 +355,7 @@ The tool uses **Claude Haiku 4.5** because:
 # - Add tests
 # - Update documentation
 
-# Claude will generate:
+# The model will generate:
 # "feat(search): add full-text search functionality"
 ```
 
@@ -390,10 +387,10 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          
+
       - name: Check if PR exists
         run: |
           # Only auto-merge if PR was created by git-smart-commit
@@ -403,35 +400,45 @@ jobs:
 ## Environment Variables
 
 ```bash
-# Required
-export ANTHROPIC_API_KEY=sk-ant-...
+# Required: set ONE of these (tried in this order)
+export CLAUDE_CODE_OAUTH_TOKEN=$(claude setup-token)  # Claude subscription
+export ANTHROPIC_API_KEY=sk-ant-api03-...              # Claude API
+export OPENAI_API_KEY=sk-...                           # OpenAI
+export GEMINI_API_KEY=...                              # Google Gemini
 
-# Optional (add to ~/.zshrc or ~/.bashrc)
-export GITHUB_TOKEN=ghp_...  # For gh CLI
+# Optional: model overrides
+export OPENAI_MODEL=gpt-6-luna
+export GEMINI_MODEL=gemini-3.1-flash-lite
+
+# Add to ~/.zshrc or ~/.bashrc to persist.
+# For PR creation, authenticate the gh CLI once:
+gh auth login
 ```
+
+See the README for endpoint, proxy, timeout and retry settings.
 
 ## Troubleshooting Specific Scenarios
 
-### Scenario: Merge conflicts during auto-merge
+### Scenario: Merge conflicts during --merge-local
 
 ```bash
-# If git smartc fails during merge
+# If git smartc fails while merging locally into a target
 git merge --abort
-git pull origin uat
+git checkout develop
+git pull origin develop
 git merge feature/my-branch
-# Resolve conflicts manually
-git smartc --push-only  # Skip PR, just commit & push
+# Resolve conflicts manually, then push
+git push origin develop
+git checkout feature/my-branch
 ```
 
-### Scenario: Want to edit message before committing
+### Scenario: Want to write the message yourself
 
 ```bash
-# Use regular git flow instead
+# Commit by hand, then let git smartc push and open the PRs
 git add .
 git commit  # Opens editor for message
-git push
-
-# Or modify script to add --amend option
+git smartc  # commit step is skipped (nothing staged)
 ```
 
 ### Scenario: Accidentally committed to wrong branch
@@ -445,22 +452,21 @@ git smartc
 ## Best Practices
 
 1. **Commit frequently** - Small, logical changes are easier for AI to describe
-2. **Keep branches focused** - One feature per branch for better commit messages
-3. **Review the preview** - Always confirm the generated message makes sense
+2. **Keep branches focused** - One feature per branch for better commit messages and PR descriptions
+3. **Review the plan** - Always confirm the generated message, titles and descriptions make sense
 4. **Use conventional format** - Helps with changelog generation and CI automation
 5. **Test before committing** - Ensure tests pass before running git smartc
+6. **Use `--dry-run`** when unsure - It prints the plan and changes nothing
 
 ## Advanced: Custom Commit Prompts
 
-You can modify the Claude prompt in `git-smart-commit.js` to generate different styles:
+You can modify the prompts in `git-smart-commit.js` to generate different styles:
 
 ```javascript
 // Current format: conventional commits
 // Possible alternatives:
 // - Angular style
-// - Gitmoji style  
+// - Gitmoji style
 // - Custom company format
 // - With generated changelog entries
 ```
-
-Would you like examples of custom prompt templates?

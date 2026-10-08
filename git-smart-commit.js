@@ -55,9 +55,9 @@ const CONFIG = {
   apiKey: process.env.ANTHROPIC_API_KEY,
   openaiApiKey: process.env.OPENAI_API_KEY,
   geminiApiKey: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY,
-  model: "claude-haiku-4-5-20251001", // Optimized for classification tasks like commit messages
-  openaiModel: process.env.OPENAI_MODEL || "gpt-4o-mini", // Used when only OPENAI_API_KEY is set
-  geminiModel: process.env.GEMINI_MODEL || "gemini-2.0-flash", // Used when only a Gemini key is set
+  model: "claude-haiku-5-5", // Optimized for classification tasks like commit messages
+  openaiModel: process.env.OPENAI_MODEL || "gpt-6-luna", // Used when only OPENAI_API_KEY is set
+  geminiModel: process.env.GEMINI_MODEL || "gemini-3.1-flash-lite", // Used when only a Gemini key is set
   maxTokens: 500,
   defaultTargets: ["uat", "main"],
   // API endpoints. Override when routing through a gateway, mirror, or a
@@ -893,10 +893,13 @@ function postJSONOnce(url, headers, body) {
             return;
           }
 
+          // Some errors carry an uninformative message (e.g. just "Error"),
+          // so always include the status and error type for context.
+          const detail = parsed?.error?.message || parsed?.message;
+          const type = parsed?.error?.type || parsed?.error?.status;
           const err = new Error(
-            parsed?.error?.message ||
-              parsed?.message ||
-              `API Error (HTTP ${res.statusCode})`,
+            `API Error (HTTP ${res.statusCode}${type ? `, ${type}` : ""})` +
+              (detail ? `: ${detail}` : ""),
           );
           err.statusCode = res.statusCode;
           err.retryAfter = Number(res.headers["retry-after"]) || 0;
@@ -956,6 +959,14 @@ async function callClaudeAPI(prompt, { maxTokens = CONFIG.maxTokens } = {}) {
   const body = JSON.stringify({
     model: CONFIG.model,
     max_tokens: maxTokens,
+    // Thinking is on by default for newer models and can spend the whole
+    // token budget before any text is written; commit messages don't need it.
+    thinking: { type: "disabled" },
+    // Subscription OAuth tokens are scoped to Claude Code; without this system
+    // prompt the API rejects the request with a bare 429 "Error".
+    ...(CONFIG.oauthToken && {
+      system: "You are Claude Code, Anthropic's official CLI for Claude.",
+    }),
     messages: [
       {
         role: "user",
@@ -973,6 +984,7 @@ async function callClaudeAPI(prompt, { maxTokens = CONFIG.maxTokens } = {}) {
   // Add authentication header (OAuth or API key)
   if (CONFIG.oauthToken) {
     headers["Authorization"] = `Bearer ${CONFIG.oauthToken}`;
+    headers["anthropic-beta"] = "oauth-2025-04-20";
   } else if (CONFIG.apiKey) {
     headers["x-api-key"] = CONFIG.apiKey;
   }
@@ -982,13 +994,18 @@ async function callClaudeAPI(prompt, { maxTokens = CONFIG.maxTokens } = {}) {
     headers,
     body,
   );
-  return response.content?.[0]?.text || "";
+  // Newer models may lead with thinking blocks, so collect every text block
+  // rather than assuming the first block holds the answer.
+  return (response.content || [])
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("");
 }
 
 async function callOpenAIAPI(prompt, { maxTokens = CONFIG.maxTokens } = {}) {
   const body = JSON.stringify({
     model: CONFIG.openaiModel,
-    max_tokens: maxTokens,
+    max_completion_tokens: maxTokens,
     messages: [
       {
         role: "user",
