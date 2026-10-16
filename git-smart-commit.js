@@ -62,7 +62,8 @@ const CONFIG = {
   defaultTargets: ["uat", "main"],
   // API endpoints. Override when routing through a gateway, mirror, or a
   // corporate egress proxy that terminates TLS on its own hostname.
-  anthropicBaseUrl: process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com",
+  anthropicBaseUrl:
+    process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com",
   openaiBaseUrl: process.env.OPENAI_BASE_URL || "https://api.openai.com",
   geminiBaseUrl:
     process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com",
@@ -546,6 +547,35 @@ function condenseDiff(diff, { maxLines = 6000, maxLinesPerFile = 400 } = {}) {
   return { diff: chunks.join(""), generated, omitted };
 }
 
+// The tree origin/<toBranch> would end up with after merging fromBranch, or
+// null when git can't produce one cleanly (git < 2.38, or the merge conflicts).
+function mergedTree(fromBranch, targetRef) {
+  try {
+    const out = run("git", [
+      "merge-tree",
+      "--write-tree",
+      "--no-messages",
+      targetRef,
+      fromBranch,
+    ]);
+    return out.split("\n")[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+// `git diff` arguments describing what a PR from fromBranch would change on
+// the target. Never a plain two-dot diff: that compares the tips, so work that
+// landed on the target after the branches diverged shows up as "removed".
+// Diffing the target against the would-be merge result is the closest match
+// to the PR: changes the target already has (cherry-picks, squash merges of
+// the same work) cancel out. The merge-base (three-dot) diff is the fallback.
+function branchDiffRange(fromBranch, toBranch, remote = "origin") {
+  const targetRef = `${remote}/${toBranch}`;
+  const tree = mergedTree(fromBranch, targetRef);
+  return tree ? [targetRef, tree] : [`${targetRef}...${fromBranch}`];
+}
+
 // Diff a local branch against the remote target. The remote target must be
 // fresh: main() calls fetchRemote() before this, so origin/<toBranch> reflects
 // the latest state on the server rather than a stale local tracking ref.
@@ -565,15 +595,13 @@ function getDiffBetweenBranches(fromBranch, toBranch, remote = "origin") {
   }
 
   try {
-    // Three-dot: changes on fromBranch since it diverged from the remote target.
-    let diff = run("git", ["diff", `${remoteRef}...${fromBranch}`]);
-
-    if (!diff) {
-      // Fallback to a plain two-dot diff.
-      diff = run("git", ["diff", remoteRef, fromBranch]);
-    }
-
-    return diff;
+    // An empty diff is a real answer (the target already has everything, or
+    // the work is still uncommitted and lives in pendingDiff), not a cue to
+    // fall back to comparing the tips.
+    return run("git", [
+      "diff",
+      ...branchDiffRange(fromBranch, toBranch, remote),
+    ]);
   } catch (err) {
     log(
       `Could not get diff between ${remoteRef} and ${fromBranch}: ${err.message}`,
@@ -598,9 +626,13 @@ function getBranchCommitSubjects(
     const out = run("git", [
       "log",
       "--no-merges",
+      // Drop commits whose patch the target already has (cherry-picked or
+      // rebased copies), so they aren't mistaken for new work.
+      "--cherry-pick",
+      "--right-only",
       `--max-count=${max}`,
       "--format=%s",
-      `${remote}/${toBranch}..${fromBranch}`,
+      `${remote}/${toBranch}...${fromBranch}`,
     ]);
     return out ? out.split("\n").filter(Boolean) : [];
   } catch {
@@ -618,7 +650,7 @@ function getBranchDiffStat(fromBranch, toBranch, remote = "origin") {
       "diff",
       "--stat",
       "--stat-width=100",
-      `${remote}/${toBranch}...${fromBranch}`,
+      ...branchDiffRange(fromBranch, toBranch, remote),
     ]);
   } catch {
     return "";
@@ -722,12 +754,16 @@ function describeNetworkError(err, target) {
       `Using a gateway or mirror? Point ${baseUrlEnvVar(host)} at it.`,
     );
   } else if (err.code === "ETIMEDOUT") {
-    hints.push(`Connection to ${host} timed out after ${CONFIG.requestTimeoutMs}ms.`);
+    hints.push(
+      `Connection to ${host} timed out after ${CONFIG.requestTimeoutMs}ms.`,
+    );
     hints.push(
       "Set GIT_SMART_COMMIT_TIMEOUT_MS higher if the network is just slow.",
     );
   } else if (err.code === "ECONNREFUSED" || err.code === "ECONNRESET") {
-    hints.push(`Connection to ${host} was ${err.code === "ECONNREFUSED" ? "refused" : "reset"}.`);
+    hints.push(
+      `Connection to ${host} was ${err.code === "ECONNREFUSED" ? "refused" : "reset"}.`,
+    );
     hints.push("A firewall, proxy, or TLS inspector may be blocking it.");
   } else {
     return err;
@@ -1806,7 +1842,7 @@ async function showPreview({
 }) {
   console.log("\n");
   console.log("╔════════════════════════════════════════════════╗");
-  console.log("║                 WORKFLOW PLAN                   ║");
+  console.log("║                 WORKFLOW PLAN                  ║");
   console.log("╚════════════════════════════════════════════════╝");
   console.log("");
   console.log(`📌 Current branch: ${currentBranch}`);
@@ -1858,7 +1894,9 @@ async function showPreview({
       const description = prDescriptions[target];
       if (!description) continue;
       if (shown.has(description)) {
-        console.log(`          (same description as ${shown.get(description)})`);
+        console.log(
+          `          (same description as ${shown.get(description)})`,
+        );
         continue;
       }
       shown.set(description, target);
@@ -2295,7 +2333,7 @@ async function main() {
 
       console.log("");
       console.log("╔════════════════════════════════════════════════╗");
-      console.log("║              MERGE INSTRUCTIONS                 ║");
+      console.log("║              MERGE INSTRUCTIONS                ║");
       console.log("╚════════════════════════════════════════════════╝");
 
       // Check for protected branches
@@ -2368,7 +2406,7 @@ async function main() {
 
     console.log("");
     console.log("╔════════════════════════════════════════════════╗");
-    console.log("║            ✨ WORKFLOW COMPLETE ✨              ║");
+    console.log("║            ✨ WORKFLOW COMPLETE ✨             ║");
     console.log("╚════════════════════════════════════════════════╝");
     console.log("");
   } catch (err) {
