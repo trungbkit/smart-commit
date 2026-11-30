@@ -50,7 +50,7 @@ echo "✅ Git alias 'git smartc' created"
 # Check authentication
 echo ""
 echo "🔐 Checking authentication..."
-if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$GEMINI_API_KEY" ] && [ -z "$GOOGLE_API_KEY" ]; then
+if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$GEMINI_API_KEY" ] && [ -z "$GOOGLE_API_KEY" ] && [ -z "$OPENCODE_API_KEY" ]; then
     echo "⚠️  No API credentials set"
     echo ""
     echo "   Option 1 - Claude OAuth Token (subscription-based):"
@@ -65,6 +65,10 @@ if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OP
     echo "   Option 4 - Gemini API Key:"
     echo "   export GEMINI_API_KEY=..."
     echo ""
+    echo "   Option 5 - OpenCode API Key (Console or Go):"
+    echo "   export OPENCODE_API_KEY=oc_sk_..."
+    echo "   export OPENCODE_PLAN=go   # only for a Go subscription"
+    echo ""
     echo "   Or add to ~/.zshrc or ~/.bashrc"
     echo ""
 elif [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
@@ -75,8 +79,10 @@ elif [ -n "$OPENAI_API_KEY" ]; then
     echo "✅ OPENAI_API_KEY is set"
 elif [ -n "$GEMINI_API_KEY" ]; then
     echo "✅ GEMINI_API_KEY is set"
-else
+elif [ -n "$GOOGLE_API_KEY" ]; then
     echo "✅ GOOGLE_API_KEY is set"
+else
+    echo "✅ OPENCODE_API_KEY is set"
 fi
 
 # Check gh CLI
@@ -104,6 +110,7 @@ echo "      export CLAUDE_CODE_OAUTH_TOKEN=\$(claude setup-token)  # Claude subs
 echo "      export ANTHROPIC_API_KEY=sk-ant-api03-...             # Anthropic pay-per-token"
 echo "      export OPENAI_API_KEY=sk-...                          # OpenAI"
 echo "      export GEMINI_API_KEY=...                             # Google Gemini"
+echo "      export OPENCODE_API_KEY=oc_sk_...                     # OpenCode (Console/Go)"
 echo ""
 echo "   2. Try it out:"
 echo "      git smartc"

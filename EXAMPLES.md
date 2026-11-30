@@ -340,6 +340,7 @@ speed and cost matter more than deep reasoning.
 | Claude (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`) | `claude-haiku-5-5` | Edit `CONFIG.model` in the script |
 | OpenAI (`OPENAI_API_KEY`) | `gpt-6-luna` | `OPENAI_MODEL` |
 | Google Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`) | `gemini-3.1-flash-lite` | `GEMINI_MODEL` |
+| OpenCode (`OPENCODE_API_KEY`) | `deepseek-v4.1-flash` | `OPENCODE_MODEL` |
 
 If several credentials are set, the first one in the table wins. The script
 prints which provider and model it selected on every run.
@@ -405,10 +406,14 @@ export CLAUDE_CODE_OAUTH_TOKEN=$(claude setup-token)  # Claude subscription
 export ANTHROPIC_API_KEY=sk-ant-api03-...              # Claude API
 export OPENAI_API_KEY=sk-...                           # OpenAI
 export GEMINI_API_KEY=...                              # Google Gemini
+export OPENCODE_API_KEY=oc_sk_...                      # OpenCode Console or Go
+export OPENCODE_PLAN=go                                # only for a Go subscription
+export GIT_SMART_COMMIT_PROVIDER=opencode              # optional: force a provider
 
 # Optional: model overrides
 export OPENAI_MODEL=gpt-6-luna
 export GEMINI_MODEL=gemini-3.1-flash-lite
+export OPENCODE_MODEL=deepseek-v4.1-flash
 
 # Add to ~/.zshrc or ~/.bashrc to persist.
 # For PR creation, authenticate the gh CLI once:

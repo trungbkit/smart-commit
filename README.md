@@ -2,13 +2,13 @@
 
 AI-powered git workflow automation: generates commit messages from your diff, commits, pushes, and opens pull requests to your target branches.
 
-Works with **Claude**, **OpenAI**, or **Gemini** — set whichever API key you have.
+Works with **Claude**, **OpenAI**, **Gemini**, or **OpenCode** — set whichever API key you have.
 
 ## ✨ Features
 
 - 🤖 **AI-Generated Commits** — analyzes your diff and writes a Conventional Commits message
 - 📝 **Smart PR Titles** — a separate title per target branch, generated from the full diff between your branch and `origin/<target>` (not just the last commit)
-- 🔀 **Multi-provider** — Claude (OAuth or API key), OpenAI, or Gemini
+- 🔀 **Multi-provider** — Claude (OAuth or API key), OpenAI, Gemini, or OpenCode (Console or Go)
 - 🎯 **Multi-branch PRs** — open PRs to `uat`, `main`, or any branches in one run
 - 👀 **Preview Before Execute** — review the message and PR titles before anything is written (skippable with `-y`)
 - 🛡️ **Safety Checks** — detached HEAD, missing remote branches, and "no commits ahead" are detected and skipped with a warning instead of failing
@@ -57,6 +57,7 @@ Set **one** of the following. They are tried in this priority order — if sever
 | 2 | `ANTHROPIC_API_KEY` | Claude (pay-per-token) | — | `claude-haiku-5-5` |
 | 3 | `OPENAI_API_KEY` | OpenAI | `OPENAI_MODEL` | `gpt-6-luna` |
 | 4 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Google Gemini | `GEMINI_MODEL` | `gemini-3.1-flash-lite` |
+| 5 | `OPENCODE_API_KEY` | OpenCode Console or Go | `OPENCODE_MODEL` | `deepseek-v4.1-flash` |
 
 ```bash
 # Claude subscription (no per-token cost)
@@ -72,9 +73,27 @@ export OPENAI_MODEL=gpt-6-luna          # optional
 # Gemini — https://aistudio.google.com/apikey
 export GEMINI_API_KEY=...
 export GEMINI_MODEL=gemini-3.1-flash-lite     # optional
+
+# OpenCode — https://opencode.ai/console
+export OPENCODE_API_KEY=oc_sk_...
+export OPENCODE_MODEL=deepseek-v4.1-flash     # optional (the default)
+export OPENCODE_PLAN=go                       # only for a Go subscription
 ```
 
 Add the line to `~/.zshrc` or `~/.bashrc` to persist it. The script prints which provider it selected on every run.
+
+OpenCode has two plans behind the same key:
+
+- **Console** — pay-as-you-go, the default base URL.
+- **Go** — monthly subscription, served from `/go`. Set `OPENCODE_PLAN=go` (or `OPENCODE_BASE_URL` directly).
+
+Free-tier models such as `deepseek-v4.1-flash-free` only work inside OpenCode itself, so pick a paid or Go model here. On Go, DeepSeek V4.1 Flash also needs **Settings › Privacy › Regions = Global** in the workspace, otherwise the request is rejected with 403.
+
+If several credentials are exported, set `GIT_SMART_COMMIT_PROVIDER` to force one (`anthropic`, `openai`, `gemini` or `opencode`) — useful when a globally exported Claude token would otherwise win:
+
+```bash
+export GIT_SMART_COMMIT_PROVIDER=opencode
+```
 
 The Claude model is not configurable via environment variable — edit `CONFIG.model` in the script to change it.
 
@@ -263,10 +282,10 @@ PR titles use the same format but allow up to 72 characters.
 
 ### `No API credentials found`
 
-Set one of the four variables in the [credentials table](#-setup-credentials), then verify:
+Set one of the five variables in the [credentials table](#-setup-credentials), then verify:
 
 ```bash
-echo $ANTHROPIC_API_KEY   # or OPENAI_API_KEY / GEMINI_API_KEY
+echo $ANTHROPIC_API_KEY   # or OPENAI_API_KEY / GEMINI_API_KEY / OPENCODE_API_KEY
 ```
 
 ### `Detached HEAD. Please checkout a branch first.`
@@ -315,17 +334,23 @@ export ANTHROPIC_BASE_URL=https://ai-gateway.corp/anthropic
 
 ### API Error: `401 Unauthorized` / `API key not valid`
 
-The key for the selected provider is wrong or expired. Check the line the script prints at startup ("Using … API key") to see which provider it actually picked — Anthropic credentials take priority over OpenAI and Gemini.
+The key for the selected provider is wrong or expired. Check the line the script prints at startup ("Using … API key") to see which provider it actually picked — Anthropic credentials take priority over OpenAI, Gemini and OpenCode.
+
+### OpenCode `403 EntitlementError`
+
+The key is valid but the plan does not cover the request. Make sure `OPENCODE_PLAN=go` matches your subscription (Console keys use the default base URL), and on Go enable **Settings › Privacy › Regions = Global** for DeepSeek models. Free-tier models are only available inside OpenCode and always return 403 from this script.
 
 ## 🔧 Advanced Configuration
 
-Environment variables cover the OpenAI and Gemini models. Everything else lives in the `CONFIG` object at the top of `git-smart-commit.js`:
+Environment variables cover the OpenAI, Gemini and OpenCode models. Everything else lives in the `CONFIG` object at the top of `git-smart-commit.js`:
 
 ```javascript
 const CONFIG = {
   model: 'claude-haiku-5-5',  // Claude model
   openaiModel: process.env.OPENAI_MODEL || 'gpt-6-luna',
   geminiModel: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
+  opencodeModel: process.env.OPENCODE_MODEL || 'deepseek-v4.1-flash',
+  opencodeMaxTokens: 2048,    // DeepSeek reasoning runs before the answer
   maxTokens: 500,                      // Raise for longer messages
   defaultTargets: ['uat', 'main'],     // Default PR targets
 };
@@ -338,6 +363,7 @@ const CONFIG = {
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Route Claude calls through a gateway or mirror |
 | `OPENAI_BASE_URL` | `https://api.openai.com` | Same, for OpenAI |
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | Same, for Gemini |
+| `OPENCODE_BASE_URL` | `https://opencode.ai/inference` | Same, for OpenCode (`/go` for Go) |
 | `HTTPS_PROXY` / `ALL_PROXY` | — | Proxy to tunnel API requests through (`CONNECT`) |
 | `NO_PROXY` | — | Comma-separated hosts that bypass the proxy |
 | `GIT_SMART_COMMIT_TIMEOUT_MS` | `30000` | Per-request timeout |
@@ -381,5 +407,6 @@ MIT
 - https://docs.claude.com — Claude API
 - https://platform.openai.com/docs — OpenAI API
 - https://ai.google.dev/gemini-api/docs — Gemini API
+- https://opencode.ai/docs/console — OpenCode Console and Go
 - https://github.com/cli/cli — GitHub CLI
 - https://www.conventionalcommits.org — Conventional Commits

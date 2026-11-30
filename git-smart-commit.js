@@ -9,6 +9,9 @@
  * - Anthropic API keys (pay-per-token): export ANTHROPIC_API_KEY=sk-ant-api03-...
  * - OpenAI API keys (fallback provider): export OPENAI_API_KEY=sk-...
  * - Gemini API keys (fallback provider): export GEMINI_API_KEY=...
+ * - OpenCode API keys (fallback provider): export OPENCODE_API_KEY=oc_sk_...
+ *   Console (pay-as-you-go): default base URL
+ *   Go (subscription): export OPENCODE_PLAN=go
  *
  * WORKFLOW
  * The run is a four-step pipeline and every step is optional:
@@ -67,6 +70,26 @@ const CONFIG = {
   openaiBaseUrl: process.env.OPENAI_BASE_URL || "https://api.openai.com",
   geminiBaseUrl:
     process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com",
+  opencodeApiKey: process.env.OPENCODE_API_KEY,
+  // DeepSeek V4.1 Flash (snapshot 1017): cheap, fast, and served by both
+  // Console and Go. Set OPENCODE_MODEL to use another model.
+  opencodeModel: process.env.OPENCODE_MODEL || "deepseek-v4.1-flash",
+  // Console is pay-as-you-go; Go is a subscription served from its own base
+  // URL. An explicit OPENCODE_BASE_URL wins, then OPENCODE_PLAN=go.
+  opencodeBaseUrl:
+    process.env.OPENCODE_BASE_URL ||
+    (process.env.OPENCODE_PLAN?.toLowerCase() === "go"
+      ? "https://opencode.ai/inference/go"
+      : "https://opencode.ai/inference"),
+  // DeepSeek writes reasoning tokens before the answer, so the 500-token
+  // budget used elsewhere can run out before any commit message is produced.
+  opencodeMaxTokens:
+    Number(process.env.OPENCODE_MAX_TOKENS) > 0
+      ? Number(process.env.OPENCODE_MAX_TOKENS)
+      : 2048,
+  // Force one provider instead of using the priority order, so an ignored but
+  // still-exported key (e.g. a global Claude OAuth token) cannot take over.
+  forcedProvider: process.env.GIT_SMART_COMMIT_PROVIDER?.toLowerCase() || null,
   requestTimeoutMs:
     Number(process.env.GIT_SMART_COMMIT_TIMEOUT_MS) > 0
       ? Number(process.env.GIT_SMART_COMMIT_TIMEOUT_MS)
@@ -78,27 +101,62 @@ const CONFIG = {
       : 3,
 };
 
+// One session id per run. Console and Go both route and cache on this header,
+// and Go expects it on every request.
+const OPENCODE_SESSION = `ses_${crypto.randomBytes(12).toString("hex")}`;
+
 // True when an Anthropic credential (OAuth token or API key) is available.
-// Anthropic takes priority; OpenAI then Gemini are the fallback providers.
+// Anthropic takes priority; OpenAI, Gemini then OpenCode are the fallbacks.
 function hasAnthropicAuth() {
   return Boolean(CONFIG.oauthToken || CONFIG.apiKey);
 }
 
+// "Go" when either the plan flag or the base URL says so, otherwise "Console".
+// Only used for the startup message.
+function opencodePlanLabel() {
+  const isGo =
+    process.env.OPENCODE_PLAN?.toLowerCase() === "go" ||
+    CONFIG.opencodeBaseUrl.endsWith("/go");
+  return isGo ? "Go" : "Console";
+}
+
+// True when the named provider has the credentials it needs. Only used to
+// validate an explicit GIT_SMART_COMMIT_PROVIDER selection.
+function providerHasCredentials(provider) {
+  switch (provider) {
+    case "anthropic":
+      return hasAnthropicAuth();
+    case "openai":
+      return Boolean(CONFIG.openaiApiKey);
+    case "gemini":
+      return Boolean(CONFIG.geminiApiKey);
+    case "opencode":
+      return Boolean(CONFIG.opencodeApiKey);
+    default:
+      return false;
+  }
+}
+
 // The provider that will actually serve requests, resolved once from whichever
-// credentials are present. Priority: Anthropic → OpenAI → Gemini.
+// credentials are present. Priority: Anthropic → OpenAI → Gemini → OpenCode.
 function activeProvider() {
+  if (CONFIG.forcedProvider) return CONFIG.forcedProvider;
   if (hasAnthropicAuth()) return "anthropic";
   if (CONFIG.openaiApiKey) return "openai";
   if (CONFIG.geminiApiKey) return "gemini";
+  if (CONFIG.opencodeApiKey) return "opencode";
   return null;
 }
 
 // Display name for the active provider, used in progress messages.
 function providerLabel() {
   return (
-    { anthropic: "Claude", openai: "OpenAI", gemini: "Gemini" }[
-      activeProvider()
-    ] || "AI"
+    {
+      anthropic: "Claude",
+      openai: "OpenAI",
+      gemini: "Gemini",
+      opencode: "OpenCode",
+    }[activeProvider()] || "AI"
   );
 }
 
@@ -164,7 +222,20 @@ function checkPrerequisites() {
   // Check git
   exec("git --version", true);
 
-  // Check OAuth token or API key (Anthropic, OpenAI or Gemini)
+  // An explicit provider wins, but must have credentials of its own; otherwise
+  // requests would go out with an empty Authorization header.
+  if (CONFIG.forcedProvider && !providerHasCredentials(CONFIG.forcedProvider)) {
+    const known = ["anthropic", "openai", "gemini", "opencode"];
+    error(
+      known.includes(CONFIG.forcedProvider)
+        ? `GIT_SMART_COMMIT_PROVIDER="${CONFIG.forcedProvider}" has no credentials.\n` +
+            "Set its API key, or unset the variable."
+        : `GIT_SMART_COMMIT_PROVIDER="${CONFIG.forcedProvider}" is not a known provider.\n` +
+            `Use one of: ${known.join(", ")}.`,
+    );
+  }
+
+  // Check OAuth token or API key (Anthropic, OpenAI, Gemini or OpenCode)
   if (!activeProvider()) {
     error(
       "No API credentials found. Set one of:\n\n" +
@@ -175,19 +246,37 @@ function checkPrerequisites() {
         "Option 3 - OpenAI API Key:\n" +
         "  export OPENAI_API_KEY=sk-...\n\n" +
         "Option 4 - Gemini API Key:\n" +
-        "  export GEMINI_API_KEY=...",
+        "  export GEMINI_API_KEY=...\n\n" +
+        "Option 5 - OpenCode API Key (Console or Go):\n" +
+        "  export OPENCODE_API_KEY=oc_sk_...\n" +
+        "  export OPENCODE_PLAN=go   # only for a Go subscription",
     );
   }
 
-  // Show which auth method is being used (Anthropic takes priority)
-  if (CONFIG.oauthToken) {
-    log("Using Claude OAuth token (subscription-based billing)", "info");
-  } else if (CONFIG.apiKey) {
-    log("Using Anthropic API key (pay-per-token billing)", "info");
-  } else if (CONFIG.openaiApiKey) {
-    log(`Using OpenAI API key (model: ${CONFIG.openaiModel})`, "info");
-  } else if (CONFIG.geminiApiKey) {
-    log(`Using Gemini API key (model: ${CONFIG.geminiModel})`, "info");
+  // Show the provider that will actually serve requests, so a forced provider
+  // is not misreported just because another credential is also exported.
+  switch (activeProvider()) {
+    case "anthropic":
+      log(
+        CONFIG.oauthToken
+          ? "Using Claude OAuth token (subscription-based billing)"
+          : "Using Anthropic API key (pay-per-token billing)",
+        "info",
+      );
+      break;
+    case "openai":
+      log(`Using OpenAI API key (model: ${CONFIG.openaiModel})`, "info");
+      break;
+    case "gemini":
+      log(`Using Gemini API key (model: ${CONFIG.geminiModel})`, "info");
+      break;
+    case "opencode":
+      log(
+        `Using OpenCode API key (model: ${CONFIG.opencodeModel}, ` +
+          `plan: ${opencodePlanLabel()})`,
+        "info",
+      );
+      break;
   }
 
   // Check gh CLI (for PR creation)
@@ -778,6 +867,7 @@ function describeNetworkError(err, target) {
 // Name the base-URL override that applies to the host we failed to reach, so
 // the hint points at the right environment variable.
 function baseUrlEnvVar(hostname) {
+  if (hostname.includes("opencode.ai")) return "OPENCODE_BASE_URL";
   if (hostname.includes("openai")) return "OPENAI_BASE_URL";
   if (hostname.includes("googleapis")) return "GEMINI_BASE_URL";
   return "ANTHROPIC_BASE_URL";
@@ -1099,8 +1189,44 @@ async function callGeminiAPI(prompt, { maxTokens = CONFIG.maxTokens } = {}) {
   return parts.map((p) => p.text || "").join("");
 }
 
+// OpenCode Console and Go expose an OpenAI-compatible Chat Completions API and
+// translate it to whichever API the selected model actually speaks, so every
+// model works through this single path.
+async function callOpenCodeAPI(
+  prompt,
+  { maxTokens = CONFIG.opencodeMaxTokens } = {},
+) {
+  const body = JSON.stringify({
+    model: CONFIG.opencodeModel,
+    max_tokens: maxTokens,
+    messages: [
+      {
+        role: "user",
+        content: prompt,
+      },
+    ],
+  });
+
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${CONFIG.opencodeApiKey}`,
+    // Console asks harnesses to identify themselves, and both plans route and
+    // cache on the session header; Go expects it on every request.
+    "User-Agent": "git-smart-commit",
+    "x-opencode-session": OPENCODE_SESSION,
+    "Content-Length": Buffer.byteLength(body),
+  };
+
+  const response = await postJSON(
+    joinUrl(CONFIG.opencodeBaseUrl, "/openai/v1/chat/completions"),
+    headers,
+    body,
+  );
+  return response.choices?.[0]?.message?.content || "";
+}
+
 // Dispatch to the configured provider. Anthropic (OAuth token or API key)
-// takes priority, then OpenAI, then Gemini.
+// takes priority, then OpenAI, Gemini, then OpenCode.
 function callAI(prompt, options = {}) {
   switch (activeProvider()) {
     case "anthropic":
@@ -1109,6 +1235,8 @@ function callAI(prompt, options = {}) {
       return callOpenAIAPI(prompt, options);
     case "gemini":
       return callGeminiAPI(prompt, options);
+    case "opencode":
+      return callOpenCodeAPI(prompt, options);
     default:
       return Promise.reject(new Error("No API credentials configured"));
   }
