@@ -208,6 +208,49 @@ git smartc
 # ╚════════════════════════════════════════╝
 ```
 
+### Pull Multiple Branches
+
+```bash
+# Pull specific branches from remote
+git smartc pull main,uat,dev
+
+# Pull default branches (dev, uat, main)
+git smartc pull
+
+# Example output:
+# ╔════════════════════════════════════════════════╗
+# ║           Git Smart Pull                       ║
+# ╚════════════════════════════════════════════════╝
+#
+# → Pulling main (current branch)... ✓ Pulled
+# → Fetching uat... ✓ Updated
+# → Fetching dev... ✓ Created
+#
+# ✓ Successfully updated 3 branches
+```
+
+The `pull` command fetches and updates local branches to match their remote counterparts:
+- For the current branch: runs `git pull` (fetch + merge)
+- For other branches: runs `git fetch origin branch:branch` (updates local to match remote)
+- If a local branch doesn't exist: creates it from the remote
+
+### Pull Current Repo / All Repos in a Folder
+
+```bash
+# Pull the current branch of the repo you're in
+git smartc --po
+
+# Pull the current branch of every git repo directly inside ~/code
+git smartc --po --msn
+
+# Use a different folder
+GIT_SMARTC_REPOS_DIR=~/work git smartc --po --msn
+```
+
+- Runs `git pull --ff-only` in every repo, in parallel; local work is never merged or rebased
+- Skips repos on a detached HEAD or with no upstream branch
+- Reports repos that can't fast-forward (diverged or conflicting local changes) as failed, and exits with code 1
+
 ## 🔄 Workflow Variations
 
 ### Just Commit + Push

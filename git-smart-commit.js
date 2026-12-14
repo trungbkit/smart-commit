@@ -29,10 +29,14 @@
  *   git-smart-commit --provider mimo    # Force MiMo provider
  *   git-smart-commit --label bug,urgent # Add labels to created PRs
  *                                       # (labels missing in the repo are skipped)
+ *   git-smart-commit --po               # Pull current branch of the current repo
+ *   git-smart-commit --po --msn         # Pull current branch of every repo in ~/code
+ *                                       # (override with GIT_SMARTC_REPOS_DIR)
  */
 
-const { execSync, spawnSync } = require('child_process');
+const { execSync, execFile, spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const https = require('https');
 
@@ -50,6 +54,9 @@ const CONFIG = {
   mimoModel: process.env.MIMO_MODEL || 'mimo-v2.5-pro',
   maxTokens: 500,
   defaultTargets: ['uat', 'main'],
+  defaultPullTargets: ['dev', 'uat', 'main'],
+  // Folder scanned by --po --msn (each direct subfolder that is a git repo)
+  reposDir: process.env.GIT_SMARTC_REPOS_DIR || path.join(os.homedir(), 'code'),
 };
 
 let activeProvider = null;
@@ -534,6 +541,210 @@ function mergeBranch(from, to) {
   exec(`git checkout ${currentBranch}`, true);
 }
 
+function pullBranch(branch) {
+  const currentBranch = getCurrentBranch();
+
+  if (branch === currentBranch) {
+    // For current branch, use git pull (fetch + merge)
+    log(`Pulling ${branch} (current branch)...`, 'arrow');
+    exec('git pull', false);
+    return { success: true, action: 'pulled' };
+  }
+
+  // For other branches, check if local branch exists
+  let localExists = false;
+  try {
+    exec(`git rev-parse --verify ${branch}`, true);
+    localExists = true;
+  } catch (e) {
+    localExists = false;
+  }
+
+  if (localExists) {
+    // Update existing local branch to match remote
+    log(`Fetching ${branch}...`, 'arrow');
+    try {
+      exec(`git fetch origin ${branch}:${branch}`, true);
+      return { success: true, action: 'updated' };
+    } catch (e) {
+      log(`Failed to fetch ${branch}: ${e.message}`, 'warning');
+      return { success: false, action: 'failed', error: e.message };
+    }
+  } else {
+    // Create local branch from remote
+    log(`Creating ${branch} from remote...`, 'arrow');
+    try {
+      const originalBranch = getCurrentBranch();
+      exec(`git checkout -b ${branch} origin/${branch}`, true);
+      exec(`git checkout ${originalBranch}`, true);
+      return { success: true, action: 'created' };
+    } catch (e) {
+      log(`Failed to create ${branch}: ${e.message}`, 'warning');
+      return { success: false, action: 'failed', error: e.message };
+    }
+  }
+}
+
+function pullCommand(branches) {
+  console.log('');
+  console.log('╔════════════════════════════════════════════════╗');
+  console.log('║           Git Smart Pull                       ║');
+  console.log('╚════════════════════════════════════════════════╝');
+  console.log('');
+
+  let successCount = 0;
+  let failCount = 0;
+
+  for (const branch of branches) {
+    const result = pullBranch(branch);
+    if (result.success) {
+      successCount++;
+      const actionText = result.action === 'created' ? 'Created' :
+                         result.action === 'pulled' ? 'Pulled' : 'Updated';
+      log(`${branch}... ✓ ${actionText}`, 'success');
+    } else {
+      failCount++;
+      log(`${branch}... ✗ Failed: ${result.error}`, 'warning');
+    }
+  }
+
+  console.log('');
+  if (failCount === 0) {
+    log(`Successfully updated ${successCount} branches`, 'success');
+  } else {
+    log(`Updated ${successCount} branches, ${failCount} failed`, 'warning');
+  }
+  console.log('');
+}
+
+// Run a git command in a given repo without blocking, so repos pull in parallel.
+function gitIn(repoDir, gitArgs) {
+  return new Promise((resolve) => {
+    execFile('git', gitArgs, { cwd: repoDir, encoding: 'utf-8' }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        stdout: (stdout || '').trim(),
+        stderr: (stderr || '').trim(),
+      });
+    });
+  });
+}
+
+// Turn git's multi-line pull error into a short, readable reason.
+function describePullError({ stdout, stderr }) {
+  const output = `${stderr}\n${stdout}`;
+  if (/Repository not found|Could not read from remote|repository '.*' not found/i.test(output)) {
+    return 'remote repo not found or no access';
+  }
+  if (/would be overwritten by merge/.test(output)) {
+    return 'local changes conflict with incoming changes (commit or stash first)';
+  }
+  if (/Not possible to fast-forward|diverging branches/i.test(output)) {
+    return 'branch has diverged from remote (needs manual merge/rebase)';
+  }
+  if (/Could not resolve host|unable to access/i.test(output)) {
+    return 'network error reaching remote';
+  }
+  const lines = output.split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.find((l) => /^(fatal|error):/i.test(l)) || lines[0] || 'git pull failed';
+}
+
+async function pullRepo(repoDir) {
+  const name = path.basename(repoDir);
+
+  const branch = await gitIn(repoDir, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  if (!branch.ok || !branch.stdout) {
+    return { name, status: 'skipped', detail: 'detached HEAD' };
+  }
+
+  const upstream = await gitIn(repoDir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+  if (!upstream.ok) {
+    return { name, branch: branch.stdout, status: 'skipped', detail: 'no upstream branch' };
+  }
+
+  const before = await gitIn(repoDir, ['rev-parse', 'HEAD']);
+  // --no-rebase so a repo's pull.rebase=true config can't override --ff-only
+  const pull = await gitIn(repoDir, ['pull', '--no-rebase', '--ff-only']);
+  if (!pull.ok) {
+    return { name, branch: branch.stdout, status: 'failed', detail: describePullError(pull) };
+  }
+
+  const after = await gitIn(repoDir, ['rev-parse', 'HEAD']);
+  const changed = before.stdout !== after.stdout;
+  return {
+    name,
+    branch: branch.stdout,
+    status: changed ? 'updated' : 'uptodate',
+    detail: changed ? `${before.stdout.slice(0, 7)}..${after.stdout.slice(0, 7)}` : 'already up to date',
+  };
+}
+
+async function pullAllRepos(rootDir) {
+  console.log('');
+  console.log('╔════════════════════════════════════════════════╗');
+  console.log('║        Git Smart Pull - All Repositories       ║');
+  console.log('╚════════════════════════════════════════════════╝');
+  console.log('');
+
+  if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+    error(`Repos directory not found: ${rootDir}`);
+  }
+
+  const repoDirs = fs
+    .readdirSync(rootDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map((entry) => path.join(rootDir, entry.name))
+    .filter((dir) => fs.existsSync(path.join(dir, '.git')))
+    .sort();
+
+  if (repoDirs.length === 0) {
+    log(`No git repositories found in ${rootDir}`, 'warning');
+    return;
+  }
+
+  log(`Pulling current branch of ${repoDirs.length} repos in ${rootDir}...`, 'loading');
+  console.log('');
+
+  printPullResults(await Promise.all(repoDirs.map(pullRepo)));
+}
+
+// --po alone: pull the current branch of the repo we're standing in.
+async function pullCurrentRepo() {
+  const top = await gitIn(process.cwd(), ['rev-parse', '--show-toplevel']);
+  if (!top.ok) {
+    error('Not inside a git repository');
+  }
+
+  console.log('');
+  log(`Pulling current branch of ${top.stdout}...`, 'loading');
+  console.log('');
+
+  printPullResults([await pullRepo(top.stdout)]);
+}
+
+function printPullResults(results) {
+  const icons = { updated: '✅', uptodate: '✔️ ', skipped: '⏭️ ', failed: '❌' };
+  const nameWidth = Math.max(...results.map((r) => r.name.length));
+
+  for (const r of results) {
+    const branch = r.branch ? `(${r.branch}) ` : '';
+    console.log(`${icons[r.status]} ${r.name.padEnd(nameWidth)}  ${branch}${r.detail}`);
+  }
+
+  const count = (status) => results.filter((r) => r.status === status).length;
+  console.log('');
+  log(
+    `${count('updated')} updated, ${count('uptodate')} up to date, ` +
+      `${count('skipped')} skipped, ${count('failed')} failed`,
+    count('failed') > 0 ? 'warning' : 'success'
+  );
+  console.log('');
+
+  if (count('failed') > 0) {
+    process.exitCode = 1;
+  }
+}
+
 function getRepoLabels() {
   try {
     const out = exec('gh label list --limit 500 --json name', true);
@@ -683,6 +894,30 @@ async function main() {
   try {
     // Parse arguments
     const args = process.argv.slice(2);
+
+    // --po --msn: pull the current branch of every repo in CONFIG.reposDir
+    const hasPo = args.includes('--po');
+    const hasMsn = args.includes('--msn');
+    if (hasMsn && !hasPo) {
+      error('--msn only works with --po: git smartc --po --msn');
+    }
+    if (hasPo) {
+      // --po: pull current repo; --po --msn: pull every repo in CONFIG.reposDir
+      await (hasMsn ? pullAllRepos(CONFIG.reposDir) : pullCurrentRepo());
+      return;
+    }
+
+    // Check for subcommands
+    if (args.length > 0 && args[0] === 'pull') {
+      // Pull subcommand: git smartc pull [branch1,branch2,...]
+      let branches = CONFIG.defaultPullTargets;
+      if (args.length > 1 && !args[1].startsWith('-')) {
+        branches = args[1].split(',');
+      }
+      pullCommand(branches);
+      return;
+    }
+
     let targetBranches = CONFIG.defaultTargets;
     let createPRs = true;
     let autoStage = true;  // Whether to auto-stage files
